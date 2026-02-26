@@ -126,6 +126,7 @@ function spawnBall(kind='normal'){
     hp,
     maxHp:hp,
     hit:false,
+    deadAt:0,
     kind,
     itemType,
     ttl: isHighlight ? 2200 : 0,
@@ -149,7 +150,7 @@ function useSkill(){
     let gain=0;
     for(const e of entities){
       if(!e.hit && e.kind!=='item'){
-        e.hp=0; e.hit=true; gain += 16; burst(e.x,e.y,'#5ef2ff',22);
+        e.hp=0; e.hit=true; e.deadAt=Date.now(); gain += 16; burst(e.x,e.y,'#5ef2ff',22);
       }
     }
     score += gain; toastMsg(`技能：清屏 +${gain}`); vibrate(24);
@@ -193,7 +194,7 @@ function cutCheck(x1,y1,x2,y2){
 
     if(d<e.r+5){
       if (e.kind==='item') {
-        e.hit=true; burst(e.x,e.y,e.color,20); ring(e.x,e.y,e.color); applyItem(e.itemType); continue;
+        e.hit=true; e.deadAt=Date.now(); burst(e.x,e.y,e.color,20); ring(e.x,e.y,e.color); applyItem(e.itemType); continue;
       }
 
       e.hp -= dmg;
@@ -204,6 +205,7 @@ function cutCheck(x1,y1,x2,y2){
 
       if(e.hp<=0){
         e.hit=true;
+        e.deadAt=Date.now();
         if(e.kind==='highlight') { score += 55; toastMsg('高亮命中 +55'); }
         else score += 12 + combo*2 + (e.maxHp-1)*8;
       }
@@ -291,12 +293,13 @@ function loop(){
     drawHpArc(e);
 
     if(e.kind==='highlight' && !e.hit && e.ttl<=0){
-      e.hit=true; rewardSkill('高亮超时'); ring(e.x,e.y,'#ffd166');
+      e.hit=true; e.deadAt=Date.now(); rewardSkill('高亮超时'); ring(e.x,e.y,'#ffd166');
     }
 
     if(!e.hit && e.y>cvs.height+64){
       e.hit=true;
-      if(e.kind==='normal' || e.kind==='highlight'){
+      e.deadAt=Date.now();
+      if(e.kind==='normal' || e.kind==='highlight'){ 
         life--; combo=0; vibrate(20);
         if(life<=0) gameOver(false);
       }
@@ -304,7 +307,10 @@ function loop(){
     }
   }
 
-  entities = entities.filter(e => !e.hit || e.y < cvs.height+140);
+  entities = entities.filter(e => {
+    if (!e.hit) return true;
+    return Date.now() - (e.deadAt || 0) < 180;
+  });
 
   for(const p of particles){
     p.x+=p.vx; p.y+=p.vy; p.a-=0.03;
