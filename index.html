@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-  <title>一刀下去全清了 - Demo v0.2</title>
+  <title>一刀下去全清了 - Demo v0.3</title>
   <style>
     :root{--bg:#0a1020;--panel:#121a31;--cyan:#5ef2ff;--pink:#ff5ed6;--green:#55f7a8;--amber:#ffd166;--text:#e7eeff}
     *{box-sizing:border-box}
@@ -15,27 +15,38 @@
     #skillBtn{border:0;border-radius:10px;padding:10px 12px;font-weight:700;background:linear-gradient(90deg,#4de6ff,#8fffce);color:#00121a}
     #skillBtn[disabled]{opacity:.45}
     #game{width:100%;aspect-ratio:9/16;display:block;background:linear-gradient(180deg,#0e1530,#090f22);border:1px solid rgba(94,242,255,.2);border-radius:16px;margin-top:10px;touch-action:none}
-    .overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;padding:16px}
+    .overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;padding:16px;z-index:99}
     .card{width:min(420px,100%);background:var(--panel);border-radius:16px;border:1px solid rgba(94,242,255,.25);padding:18px}
     .btns{display:flex;gap:10px;margin-top:12px}.btn{flex:1;padding:11px;border-radius:10px;border:0;font-weight:700}
     .primary{background:var(--cyan);color:#00121a}.ghost{background:#253055;color:#d5dfff}
-    .danger{background:var(--pink);color:#fff}
-    .toast{position:fixed;top:12px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.65);padding:8px 12px;border-radius:999px;font-size:12px;display:none;z-index:99}
+    .toast{position:fixed;top:12px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.65);padding:8px 12px;border-radius:999px;font-size:12px;display:none;z-index:120}
+    .guide-step{margin:8px 0;color:#cfe7ff;font-size:14px;line-height:1.5}
   </style>
 </head>
 <body>
 <div class="wrap">
   <div class="top">
-    <strong>一刀下去全清了 v0.2</strong>
+    <strong>一刀下去全清了 v0.3</strong>
     <span id="score" class="pill">分数 0</span>
     <span id="life" class="pill">生命 3</span>
     <span id="time" class="pill">75s</span>
   </div>
   <div class="sub">
-    <span id="target" class="pill">目标分 1200</span>
+    <span id="target" class="pill">目标分 1500</span>
     <button id="skillBtn" disabled>技能未就绪</button>
   </div>
   <canvas id="game" width="405" height="720"></canvas>
+</div>
+
+<div id="guide" class="overlay" style="display:flex;">
+  <div class="card">
+    <h3>新手引导（10秒看完）</h3>
+    <div class="guide-step">1) ✂️ 滑动切割小球，小球有生命值，切到生命归零才会被消灭。</div>
+    <div class="guide-step">2) ⭐ 金色高亮球若超时未切中，会给你技能充能。</div>
+    <div class="guide-step">3) 🎁 道具球：蓝色减速、紫色强化切割、绿色回血。</div>
+    <div class="guide-step">失败条件：生命耗尽，或倒计时结束且未达目标分。</div>
+    <div class="btns"><button id="startGuideBtn" class="btn primary">开始挑战</button></div>
+  </div>
 </div>
 
 <div id="modal" class="overlay">
@@ -58,6 +69,8 @@ const lifeEl = document.getElementById('life');
 const timeEl = document.getElementById('time');
 const targetEl = document.getElementById('target');
 const skillBtn = document.getElementById('skillBtn');
+const guide = document.getElementById('guide');
+const startGuideBtn = document.getElementById('startGuideBtn');
 const modal = document.getElementById('modal');
 const modalTitle = document.getElementById('modalTitle');
 const modalText = document.getElementById('modalText');
@@ -65,99 +78,135 @@ const restartBtn = document.getElementById('restartBtn');
 const reviveBtn = document.getElementById('reviveBtn');
 const toast = document.getElementById('toast');
 
-let score=0, life=3, sec=75, combo=0, reviveUsed=false, running=true;
-const targetScore = 1200;
-let shapes=[], particles=[], slashes=[], rings=[];
+let score=0, life=3, sec=75, combo=0, reviveUsed=false, running=false;
+const targetScore = 1500;
+let entities=[], particles=[], slashes=[], rings=[];
 let lastX=0,lastY=0,lastT=0;
-let skillCharge=0; // 0~2
-let skillType='blast'; // blast | freeze
+let skillCharge=0;
+let skillType='blast';
 let freezeMs=0;
-let highlightTimer = 0;
+let overdriveMs=0;
+let highlightTimer=0;
+let spawnTick=0;
 
 function rand(a,b){return Math.random()*(b-a)+a}
-function vibrate(ms=8){ if(navigator.vibrate) navigator.vibrate(ms); }
-function toastMsg(t){toast.textContent=t;toast.style.display='block';setTimeout(()=>toast.style.display='none',1000)}
+function vibrate(ms=10){ if(navigator.vibrate) navigator.vibrate(ms); }
+function toastMsg(t){toast.textContent=t;toast.style.display='block';setTimeout(()=>toast.style.display='none',900)}
 
-function spawn(type='normal'){
-  const r = type==='highlight' ? rand(20,30) : rand(16,34);
-  const obj = {
-    x:rand(r,cvs.width-r),
-    y:cvs.height+40,
-    vx:rand(-1.4,1.4),
-    vy: type==='highlight' ? rand(-10.8,-8.6) : rand(-10.4,-7.8), // 提高弹射高度
-    g: type==='highlight' ? 0.105 : 0.115,
+function difficultyLevel(){ return 1 + Math.floor((75-sec)/12); }
+function scoreNeedByLevel(){ return 1500 + Math.max(0, difficultyLevel()-4)*160; }
+
+function spawnBall(kind='normal'){
+  const level = difficultyLevel();
+  const isHighlight = kind==='highlight';
+  const isItem = kind==='item';
+
+  let hp = 1;
+  if (!isHighlight && !isItem) {
+    if (level>=3 && Math.random()<0.35) hp=2;
+    if (level>=5 && Math.random()<0.20) hp=3;
+  }
+
+  const r = isItem ? 18 : isHighlight ? 22 : rand(16,30);
+  const color = isHighlight
+    ? '#ffd166'
+    : isItem
+      ? ['#5ef2ff','#b67bff','#55f7a8'][Math.floor(rand(0,3))]
+      : `hsl(${rand(160,330)},95%,65%)`;
+
+  const itemType = isItem ? (color==='#5ef2ff'?'slow':color==='#b67bff'?'power':'heal') : null;
+
+  entities.push({
+    x: rand(r, cvs.width-r),
+    y: cvs.height+42,
+    vx: rand(-1.2,1.2),
+    vy: isHighlight ? rand(-12.1,-11.2) : isItem ? rand(-11.8,-10.8) : rand(-12.2,-10.9), // 顶到屏幕20%-30%
+    g: isHighlight ? 0.112 : isItem ? 0.113 : 0.115,
     r,
+    hp,
+    maxHp:hp,
     hit:false,
-    kind:type,
-    ttl: type==='highlight' ? 2200 : 0,
-    color: type==='highlight' ? '#ffd166' : `hsl(${rand(160,330)},95%,65%)`
-  };
-  shapes.push(obj);
+    kind,
+    itemType,
+    ttl: isHighlight ? 2200 : 0,
+    color
+  });
 }
 
-function burst(x,y,c){for(let i=0;i<18;i++)particles.push({x,y,vx:rand(-3.4,3.4),vy:rand(-3.4,3.4),a:1,c})}
+function burst(x,y,c,count=18){for(let i=0;i<count;i++)particles.push({x,y,vx:rand(-3.4,3.4),vy:rand(-3.4,3.4),a:1,c})}
 function ring(x,y,color){rings.push({x,y,r:8,a:1,c:color})}
 
 function setSkillFromCharge(){
-  if (skillCharge <= 0) {
-    skillBtn.disabled = true;
-    skillBtn.textContent = '技能未就绪';
-    return;
-  }
-  skillBtn.disabled = false;
-  skillType = skillCharge >= 2 ? 'freeze' : 'blast';
-  skillBtn.textContent = skillType === 'freeze' ? '释放技能：时停2秒' : '释放技能：清屏爆裂';
+  if (skillCharge<=0) { skillBtn.disabled=true; skillBtn.textContent='技能未就绪'; return; }
+  skillBtn.disabled=false;
+  skillType = skillCharge>=2 ? 'freeze' : 'blast';
+  skillBtn.textContent = skillType==='freeze' ? '释放技能：时停2秒' : '释放技能：清屏爆裂';
 }
 
 function useSkill(){
-  if (!running || skillCharge<=0) return;
-  if (skillType === 'blast') {
-    let gain = 0;
-    for (const s of shapes) {
-      if (!s.hit) {
-        s.hit = true;
-        gain += 12;
-        burst(s.x,s.y,'#5ef2ff');
+  if(!running || skillCharge<=0) return;
+  if(skillType==='blast'){
+    let gain=0;
+    for(const e of entities){
+      if(!e.hit && e.kind!=='item'){
+        e.hp=0; e.hit=true; gain += 16; burst(e.x,e.y,'#5ef2ff',22);
       }
     }
-    score += gain;
-    toastMsg(`技能：清屏 +${gain}`);
-    vibrate(20);
-  } else {
-    freezeMs = 2000;
-    toastMsg('技能：时停 2 秒');
-    vibrate(25);
+    score += gain; toastMsg(`技能：清屏 +${gain}`); vibrate(24);
+  }else{
+    freezeMs=2000; toastMsg('技能：时停 2 秒'); vibrate(26);
   }
-  skillCharge = 0;
-  setSkillFromCharge();
-  ui();
+  skillCharge=0; setSkillFromCharge(); ui();
 }
 
 function rewardSkill(reason){
-  if (skillCharge < 2) skillCharge += 1;
-  toastMsg(reason + '，技能充能 +1');
+  if(skillCharge<2) skillCharge += 1;
+  toastMsg(reason + '，技能充能+1');
   setSkillFromCharge();
 }
 
+function applyItem(type){
+  if(type==='slow'){ freezeMs = Math.max(freezeMs, 2500); toastMsg('道具：全场减速'); }
+  if(type==='power'){ overdriveMs = Math.max(overdriveMs, 5000); toastMsg('道具：切割强化 5s'); }
+  if(type==='heal'){ life = Math.min(5, life+1); toastMsg('道具：生命 +1'); }
+  vibrate(18);
+  ui();
+}
+
+function slashDamage(dist){
+  let dmg = dist > 88 ? 2 : 1;
+  if (overdriveMs>0) dmg += 1;
+  return dmg;
+}
+
 function cutCheck(x1,y1,x2,y2){
-  for(const s of shapes){
-    if(s.hit) continue;
-    const A=x2-x1,B=y2-y1; const t=((s.x-x1)*A+(s.y-y1)*B)/(A*A+B*B||1);
-    const px=x1+Math.max(0,Math.min(1,t))*A, py=y1+Math.max(0,Math.min(1,t))*B;
-    const d=Math.hypot(px-s.x,py-s.y);
-    if(d<s.r+5){
-      s.hit=true;
-      if (s.kind === 'highlight') {
-        score += 40;
-        combo += 2;
-        toastMsg('高亮命中 +40');
-      } else {
-        combo++;
-        score += 10 + combo*2;
+  const dist = Math.hypot(x2-x1,y2-y1);
+  const dmg = slashDamage(dist);
+
+  for(const e of entities){
+    if(e.hit) continue;
+    const A=x2-x1,B=y2-y1;
+    const t=((e.x-x1)*A+(e.y-y1)*B)/(A*A+B*B||1);
+    const px=x1+Math.max(0,Math.min(1,t))*A;
+    const py=y1+Math.max(0,Math.min(1,t))*B;
+    const d=Math.hypot(px-e.x,py-e.y);
+
+    if(d<e.r+5){
+      if (e.kind==='item') {
+        e.hit=true; burst(e.x,e.y,e.color,20); ring(e.x,e.y,e.color); applyItem(e.itemType); continue;
       }
-      burst(s.x,s.y,s.color);
-      ring(s.x,s.y,'#fff');
-      vibrate(10 + Math.min(16, combo));
+
+      e.hp -= dmg;
+      combo += 1;
+      burst(e.x,e.y,e.color,12 + dmg*2);
+      ring(e.x,e.y,'#fff');
+      vibrate(8 + Math.min(combo,16));
+
+      if(e.hp<=0){
+        e.hit=true;
+        if(e.kind==='highlight') { score += 55; toastMsg('高亮命中 +55'); }
+        else score += 12 + combo*2 + (e.maxHp-1)*8;
+      }
     }
   }
 }
@@ -166,121 +215,117 @@ function ui(){
   scoreEl.textContent=`分数 ${score}`;
   lifeEl.textContent=`生命 ${life}`;
   timeEl.textContent=`${sec}s`;
-  targetEl.textContent=`目标分 ${targetScore}`;
+  targetEl.textContent=`目标分 ${scoreNeedByLevel()}`;
 }
 
 function gameOver(success=false){
-  running=false;
-  modal.style.display='flex';
-  modalTitle.textContent= success ? '挑战成功 🎉' : '挑战失败';
-  modalText.textContent= success
-    ? `达成目标！得分 ${score} / ${targetScore}`
-    : `本局得分 ${score} / ${targetScore}`;
+  running=false; modal.style.display='flex';
+  modalTitle.textContent = success ? '挑战成功 🎉' : '挑战失败';
+  modalText.textContent = success
+    ? `达成目标！得分 ${score} / ${scoreNeedByLevel()}`
+    : `得分 ${score} / ${scoreNeedByLevel()}（可复活一次）`;
   reviveBtn.style.display = (!success && !reviveUsed) ? 'block' : 'none';
 }
 
 function reset(){
   score=0; life=3; sec=75; combo=0; reviveUsed=false; running=true;
-  shapes=[]; particles=[]; slashes=[]; rings=[];
-  skillCharge=0; skillType='blast'; freezeMs=0; highlightTimer=0;
-  setSkillFromCharge();
-  modal.style.display='none';
-  ui();
+  entities=[]; particles=[]; slashes=[]; rings=[];
+  skillCharge=0; freezeMs=0; overdriveMs=0; highlightTimer=0; spawnTick=0;
+  setSkillFromCharge(); modal.style.display='none'; ui();
+}
+
+function drawHpArc(e){
+  if(e.maxHp<=1 || e.kind==='item') return;
+  const p = Math.max(0,e.hp/e.maxHp);
+  ctx.strokeStyle='rgba(255,255,255,0.3)'; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.arc(e.x,e.y,e.r+9,0,Math.PI*2); ctx.stroke();
+  ctx.strokeStyle='rgba(94,242,255,0.95)';
+  ctx.beginPath(); ctx.arc(e.x,e.y,e.r+9,-Math.PI/2,-Math.PI/2 + Math.PI*2*p); ctx.stroke();
 }
 
 function loop(){
   ctx.clearRect(0,0,cvs.width,cvs.height);
 
-  // spawn: 普通目标 + 定时高亮目标
-  if(running && Math.random()<0.095) spawn('normal');
+  const level = difficultyLevel();
+  const frozen = freezeMs>0;
+  if(freezeMs>0) freezeMs -= 16;
+  if(overdriveMs>0) overdriveMs -= 16;
+
   if(running){
+    spawnTick += 16;
+    const interval = Math.max(340, 760 - level*70); // 难度递增
+    if(spawnTick > interval){ spawnBall('normal'); spawnTick = 0; }
+
     highlightTimer += 16;
-    if (highlightTimer > 3200) {
-      spawn('highlight');
+    if(highlightTimer > Math.max(3200 - level*180, 1900)){
+      spawnBall('highlight');
+      if(level>=2 && Math.random()<0.45) spawnBall('item');
       highlightTimer = 0;
     }
   }
 
-  const frozen = freezeMs > 0;
-  if (freezeMs > 0) freezeMs -= 16;
-
-  for(const s of shapes){
-    if (!frozen) {
-      s.x += s.vx;
-      s.y += s.vy;
-      s.vy += s.g;
-      if (s.kind==='highlight') s.ttl -= 16;
+  for(const e of entities){
+    if(!frozen){
+      e.x += e.vx; e.y += e.vy; e.vy += e.g;
+      if(e.kind==='highlight') e.ttl -= 16;
     }
 
-    // 绘制目标
-    ctx.beginPath();
-    ctx.arc(s.x,s.y,s.r,0,Math.PI*2);
-    ctx.fillStyle = s.color;
-    ctx.fill();
+    ctx.beginPath(); ctx.arc(e.x,e.y,e.r,0,Math.PI*2);
+    ctx.fillStyle=e.color; ctx.fill();
 
-    if (s.kind==='highlight' && !s.hit) {
-      // 高亮外圈 + 倒计时环
-      ctx.strokeStyle = 'rgba(255,209,102,0.9)';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(s.x,s.y,s.r+6,0,Math.PI*2);
-      ctx.stroke();
-
-      const p = Math.max(0, s.ttl / 2200);
-      ctx.strokeStyle = 'rgba(255,94,214,0.95)';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(s.x,s.y,s.r+11,-Math.PI/2,-Math.PI/2 + Math.PI*2*p);
-      ctx.stroke();
+    if(e.kind==='item'){
+      ctx.fillStyle='rgba(0,18,26,.8)';
+      ctx.font='bold 12px sans-serif';
+      ctx.textAlign='center';
+      ctx.fillText(e.itemType==='slow'?'慢':e.itemType==='power'?'强':'命', e.x, e.y+4);
     }
 
-    // 高亮未切中 -> 充能
-    if (s.kind==='highlight' && !s.hit && s.ttl <= 0) {
-      s.hit = true;
-      rewardSkill('未完成高亮切割');
-      ring(s.x,s.y,'#ffd166');
+    if(e.kind==='highlight' && !e.hit){
+      ctx.strokeStyle='rgba(255,209,102,0.95)'; ctx.lineWidth=3;
+      ctx.beginPath(); ctx.arc(e.x,e.y,e.r+6,0,Math.PI*2); ctx.stroke();
+      const p=Math.max(0,e.ttl/2200);
+      ctx.strokeStyle='rgba(255,94,214,0.95)'; ctx.lineWidth=4;
+      ctx.beginPath(); ctx.arc(e.x,e.y,e.r+11,-Math.PI/2,-Math.PI/2 + Math.PI*2*p); ctx.stroke();
     }
 
-    // 漏掉目标扣命（普通才扣命，高亮不扣命）
-    if(!s.hit && s.y>cvs.height+60){
-      s.hit = true;
-      if (s.kind === 'normal') {
-        life--;
-        combo = 0;
-        vibrate(18);
+    drawHpArc(e);
+
+    if(e.kind==='highlight' && !e.hit && e.ttl<=0){
+      e.hit=true; rewardSkill('高亮超时'); ring(e.x,e.y,'#ffd166');
+    }
+
+    if(!e.hit && e.y>cvs.height+64){
+      e.hit=true;
+      if(e.kind==='normal' || e.kind==='highlight'){
+        life--; combo=0; vibrate(20);
         if(life<=0) gameOver(false);
       }
       ui();
     }
   }
-  shapes = shapes.filter(s => !s.hit || s.y < cvs.height+140);
+
+  entities = entities.filter(e => !e.hit || e.y < cvs.height+140);
 
   for(const p of particles){
     p.x+=p.vx; p.y+=p.vy; p.a-=0.03;
     const col = p.c.startsWith('hsl') ? p.c.replace('hsl','hsla').replace(')',`,`+Math.max(0,p.a)+`)`) : `rgba(255,255,255,${Math.max(0,p.a)})`;
-    ctx.fillStyle = col;
-    ctx.fillRect(p.x,p.y,3,3);
+    ctx.fillStyle=col; ctx.fillRect(p.x,p.y,3,3);
   }
   particles = particles.filter(p=>p.a>0);
 
   for(const r of rings){
     r.r += 2.4; r.a -= 0.04;
-    ctx.strokeStyle = `rgba(255,255,255,${Math.max(0,r.a)})`;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(r.x,r.y,r.r,0,Math.PI*2);
-    ctx.stroke();
+    ctx.strokeStyle=`rgba(255,255,255,${Math.max(0,r.a)})`; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(r.x,r.y,r.r,0,Math.PI*2); ctx.stroke();
   }
   rings = rings.filter(r=>r.a>0);
 
   for(const sl of slashes){
-    sl.a-=0.06;
-    ctx.strokeStyle=`rgba(94,242,255,${sl.a})`;
-    ctx.lineWidth=5;
-    ctx.beginPath();
-    ctx.moveTo(sl.x1,sl.y1);
-    ctx.lineTo(sl.x2,sl.y2);
-    ctx.stroke();
+    sl.a -= 0.06;
+    const color = overdriveMs>0 ? '255,94,214' : '94,242,255';
+    ctx.strokeStyle = `rgba(${color},${sl.a})`;
+    ctx.lineWidth = overdriveMs>0 ? 6 : 5;
+    ctx.beginPath(); ctx.moveTo(sl.x1,sl.y1); ctx.lineTo(sl.x2,sl.y2); ctx.stroke();
   }
   slashes = slashes.filter(s=>s.a>0);
 
@@ -302,8 +347,7 @@ function onMove(e){
   }
   lastX=p.x; lastY=p.y; lastT=Date.now();
 }
-
-function endMove(){ lastT=0; combo=Math.max(0,combo-1); }
+function endMove(){ lastT=0; combo=Math.max(0, combo-1); }
 
 cvs.addEventListener('mousemove',onMove);
 cvs.addEventListener('mousedown',onMove);
@@ -313,33 +357,24 @@ cvs.addEventListener('touchstart',onMove,{passive:true});
 cvs.addEventListener('touchmove',onMove,{passive:true});
 cvs.addEventListener('touchend',endMove);
 
-restartBtn.onclick = reset;
+startGuideBtn.onclick = ()=>{ guide.style.display='none'; reset(); };
+restartBtn.onclick = ()=> reset();
 reviveBtn.onclick = ()=>{
-  reviveBtn.disabled=true;
-  let n=3;
-  reviveBtn.textContent=`广告中 ${n}`;
+  reviveBtn.disabled=true; let n=3; reviveBtn.textContent=`广告中 ${n}`;
   const t=setInterval(()=>{
-    n--;
-    reviveBtn.textContent=n>0?`广告中 ${n}`:'完成';
+    n--; reviveBtn.textContent=n>0?`广告中 ${n}`:'完成';
     if(n<=0){
-      clearInterval(t);
-      reviveUsed=true;
-      life=2;
-      running=true;
-      modal.style.display='none';
-      ui();
+      clearInterval(t); reviveUsed=true; life=2; running=true; modal.style.display='none'; ui();
     }
   },1000);
 };
-
 skillBtn.onclick = useSkill;
 
 setInterval(()=>{
   if(!running) return;
-  sec--;
-  ui();
+  sec--; ui();
   if(sec<=0){
-    if (score >= targetScore) gameOver(true);
+    if(score>=scoreNeedByLevel()) gameOver(true);
     else gameOver(false);
   }
 },1000);
